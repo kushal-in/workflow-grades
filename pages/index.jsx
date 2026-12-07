@@ -87,7 +87,8 @@ function summary(credits, terms) {
 const tidyName = (n) =>
   n && n === n.toUpperCase() ? n.toLowerCase().replace(/\b(i{1,3}|iv|vi{0,3}|ix|x)\b/g, (r) => r.toUpperCase()) : n;
 
-const TILE = { S: "t-s", A: "t-a", B: "t-b", C: "t-c", D: "t-c", E: "t-c", U: "t-u" };
+// one scale, best to worst: green -> teal -> blue -> yellow -> orange -> red
+const TILE = { S: "g-s", A: "g-a", B: "g-b", C: "g-c", D: "g-d", E: "g-e", U: "g-u" };
 
 const LOADING = [
   [0, "logging in…"],
@@ -286,7 +287,7 @@ export default function Home() {
                                   )}
                                 </div>
                               </div>
-                              <div className={`tile ${TILE[g.grade] || "t-x"}`} aria-label={`grade ${g.grade || "not out"}`}>
+                              <div className={`tile ${TILE[g.grade] || ""}`} aria-label={`grade ${g.grade || "not out"}`}>
                                 {g.grade || "–"}
                               </div>
                             </li>
@@ -303,20 +304,21 @@ export default function Home() {
       </div>
 
       <style jsx global>{`
-        :root { --y: #ffd23f; --b: #3d7bff; --r: #ff4b3e; --line: #222; color-scheme: dark; }
+        :root { --fg: #eceae6; --y: #ffd23f; --b: #4d86ff; --r: #ff5a4a; --panel: #101010; --tile: #222; --line: #1f1f1f; color-scheme: dark; }
         * { box-sizing: border-box; margin: 0; padding: 0; }
-        html, body { background: #000; color: #fff; }
+        html, body { background: #000; color: var(--fg); }
         body { -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent; }
         ::selection { background: var(--y); color: #000; }
 
         .wrap {
           font-family: var(--font-rec), ui-monospace, monospace;
-          font-variation-settings: "CASL" 1, "MONO" 0;
+          font-variation-settings: "CASL" 0, "MONO" 0;
           max-width: 560px; margin: 0 auto; min-height: 100svh;
           padding: max(18px, env(safe-area-inset-top)) 20px max(28px, env(safe-area-inset-bottom));
           display: flex; flex-direction: column;
         }
         .m { font-variation-settings: "CASL" 0, "MONO" 1; }
+        .casual, .login h1, .cg, .term-name { font-variation-settings: "CASL" 1, "MONO" 0; }
         .y { color: var(--y); }
         .r { color: var(--r); }
 
@@ -325,7 +327,7 @@ export default function Home() {
 
         .bar { display: flex; justify-content: space-between; align-items: center; font-size: 13px; min-height: 24px; }
         .bar-r { display: flex; align-items: center; gap: 16px; }
-        .gh { color: #fff; display: flex; }
+        .gh { color: var(--fg); display: flex; }
         .gh:hover { color: var(--y); }
         .link { text-decoration: underline; text-underline-offset: 3px; }
         .link:hover { color: var(--y); }
@@ -335,56 +337,58 @@ export default function Home() {
         .login form { display: flex; flex-direction: column; }
         .login label { font-size: 12px; margin-bottom: 4px; }
         .login input {
-          font-size: 16px; color: #fff; background: transparent; border: 0; border-radius: 0;
-          border-bottom: 2px solid #fff; padding: 6px 0; margin-bottom: 24px; width: 100%;
+          font-size: 16px; color: var(--fg); background: transparent; border: 0; border-radius: 0;
+          border-bottom: 2px solid var(--fg); padding: 6px 0; margin-bottom: 24px; width: 100%;
         }
         .login input:focus { outline: none; border-bottom-color: var(--b); }
-        .login input:-webkit-autofill { -webkit-box-shadow: 0 0 0 100px #000 inset; -webkit-text-fill-color: #fff; caret-color: #fff; }
-        .go { background: var(--y); color: #000; font-weight: 800; font-size: 15px; padding: 13px 14px; margin-top: 6px; }
+        .login input:-webkit-autofill { -webkit-box-shadow: 0 0 0 100px #000 inset; -webkit-text-fill-color: var(--fg); caret-color: var(--fg); }
+        .go { background: var(--y); color: #000; font-weight: 800; font-size: 15px; padding: 14px 16px; margin-top: 6px; border-radius: 14px; }
         .go:hover { background: #ffdd66; }
         .go:active { transform: translateY(1px); }
-        .go:focus-visible { outline-color: #fff; }
+        .go:focus-visible { outline-color: var(--fg); }
         .err { color: var(--r); font-size: 13px; margin-top: 14px; }
-        .login footer { margin-top: auto; padding-top: 48px; font-size: 12px; }
+        .login footer { margin-top: auto; padding-top: 48px; font-size: 13px; }
         .login footer s { text-decoration-color: var(--y); text-decoration-thickness: 2px; }
 
-        .top { margin: 30px 0 8px; }
+        .top { margin: 30px 0 6px; }
         .cg-row { display: flex; align-items: baseline; gap: 12px; }
         .cg { font-size: 64px; font-weight: 900; line-height: 1; color: var(--y); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
         .delta { font-size: 14px; }
         .delta.up { color: var(--b); }
         .delta.down { color: var(--r); }
-        .sum { font-size: 13px; margin-top: 10px; }
+        .sum { font-size: 14px; margin-top: 10px; }
         .empty { margin-top: 30vh; font-size: 15px; }
 
-        .term { margin-top: 28px; }
-        .term-head {
-          width: 100%; display: flex; justify-content: space-between; align-items: baseline;
-          border-bottom: 2px solid #fff; padding-bottom: 6px; gap: 12px;
-        }
-        .term-name { font-weight: 800; font-size: 17px; }
-        .tog { font-weight: 400; margin-left: 4px; }
+        .term { margin-top: 16px; background: var(--panel); padding: 16px 16px 6px; border-radius: 20px; }
+        .term:first-of-type { margin-top: 28px; }
+        .term-head { width: 100%; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding-bottom: 10px; }
+        .term-name { font-weight: 850; font-size: 20px; }
+        .tog { font-weight: 400; margin-left: 6px; }
         .term-head:hover .tog { color: var(--y); }
-        .term-stats { font-size: 12px; white-space: nowrap; }
+        .term-stats { font-size: 13px; white-space: nowrap; }
+        .term-head[aria-expanded="false"] { padding-bottom: 10px; }
 
-        .term ul { list-style: none; }
-        .term li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+        .term ul { list-style: none; border-top: 1px solid #2c2c2c; }
+        .term li { display: flex; align-items: center; gap: 14px; padding: 13px 0; border-bottom: 1px solid var(--line); }
         .term li:last-child { border-bottom: 0; }
         .c { flex: 1; min-width: 0; }
-        .c-name { font-size: 14px; line-height: 1.3; }
-        .c-meta { font-size: 11px; display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 3px; }
+        .c-name { font-size: 15px; font-weight: 500; line-height: 1.3; }
+        .c-meta { font-size: 11px; display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 5px; }
 
-        .tile { width: 28px; height: 28px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 14px; }
-        .t-s { background: var(--y); color: #000; }
-        .t-a { background: var(--b); color: #000; }
-        .t-b { border: 2px solid var(--b); color: var(--b); }
-        .t-c { border: 2px solid #fff; }
-        .t-u { background: var(--r); color: #000; }
+        .tile { width: 36px; height: 36px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 16px; background: var(--tile); border-radius: 10px; }
+        .g-s { background: #0f2a1c; color: #5ee09b; }
+        .g-a { background: #0c2826; color: #4fd3c4; }
+        .g-b { background: #11213a; color: #74aaff; }
+        .g-c { background: #2c2610; color: #f2d35b; }
+        .g-d { background: #2f1e0e; color: #ffa257; }
+        .g-e { background: #31160f; color: #ff7f5c; }
+        .g-u { background: #3a0f12; color: #ff5263; }
 
         @media (min-width: 700px) {
           .wrap { padding-top: 32px; }
           .cg { font-size: 80px; }
-          .c-name { font-size: 15px; }
+          .term { padding: 20px 22px 8px; border-radius: 24px; }
+          .c-name { font-size: 16px; }
           .c-meta { font-size: 12px; }
         }
       `}</style>
