@@ -104,6 +104,32 @@ async function fetchPage(url, { agent, jar, signal, method = "GET", data }) {
 
 const isLoginPage = ($) => $('input[name="txtPassword"]').length > 0;
 
+// End the Workflow session right away instead of letting it time out.
+// Same as clicking "Sign Out": __doPostBack('ctl00$lnkSignOut','') posts the page's form back to itself.
+// Best-effort: a failure here never affects the grades response.
+async function signOut($, ctx) {
+  try {
+    const form = $("form").first();
+    const params = new URLSearchParams();
+    form.find('input[type="hidden"]').each((_, el) => {
+      const name = $(el).attr("name");
+      if (name) params.set(name, $(el).val() || "");
+    });
+    params.set("__EVENTTARGET", "ctl00$lnkSignOut");
+    params.set("__EVENTARGUMENT", "");
+    const action = new URL(form.attr("action") || GRADES_URL, GRADES_URL);
+    if (action.protocol !== "https:" || action.hostname !== HOST) return;
+    await fetchPage(action.href, {
+      ...ctx,
+      method: "POST",
+      data: params.toString(),
+      signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(5000)]),
+    });
+  } catch {
+    // ignore: the session just times out on its own as before
+  }
+}
+
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
 
@@ -190,6 +216,8 @@ export default async function handler(req, res) {
         attendance: text(7),
       });
     });
+
+    await signOut($g, ctx);
 
     // only parsed grade data goes back: no creds, no cookies, no session
     return res.status(200).json({ grades });
