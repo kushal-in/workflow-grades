@@ -2,56 +2,66 @@ import { useState, useEffect } from "react";
 import Head from "next/head";
 import localFont from "next/font/local";
 
-// fonts are bundled in /fonts (OFL), so neither the build nor visitors ever hit Google
-const sans = localFont({
-  src: [
-    { path: "../fonts/dm-sans-latin-400-normal.woff2", weight: "400" },
-    { path: "../fonts/dm-sans-latin-500-normal.woff2", weight: "500" },
-    { path: "../fonts/dm-sans-latin-600-normal.woff2", weight: "600" },
-  ],
-  variable: "--font-sans",
-});
-const mono = localFont({ src: "../fonts/dm-mono-latin-500-normal.woff2", weight: "500", variable: "--font-mono" });
+// Recursive (OFL), trimmed to the axes we use: weight, casual, mono
+const rec = localFont({ src: "../fonts/recursive.woff2", weight: "300 1000", variable: "--font-rec", display: "swap" });
+
+const REPO = "https://github.com/kushal-in/workflow-grades";
 
 // IITM: S10 A9 B8 C7 D6 E4 U0. W, P, I etc. are not counted.
 const GRADE_POINTS = { S: 10, A: 9, B: 8, C: 7, D: 6, E: 4, U: 0 };
+const PASSED = new Set(["S", "A", "B", "C", "D", "E", "P"]);
+
+const num = (x) => parseFloat(x) || 0;
 
 function calcCG(courses) {
-  const eligible = courses.filter(c => parseFloat(c.credit) > 0 && GRADE_POINTS[c.grade] !== undefined);
-  const totalCredits = eligible.reduce((s, c) => s + parseFloat(c.credit), 0);
-  const totalPoints  = eligible.reduce((s, c) => s + GRADE_POINTS[c.grade] * parseFloat(c.credit), 0);
+  const eligible = courses.filter(c => num(c.credit) > 0 && GRADE_POINTS[c.grade] !== undefined);
+  const totalCredits = eligible.reduce((s, c) => s + num(c.credit), 0);
+  const totalPoints  = eligible.reduce((s, c) => s + GRADE_POINTS[c.grade] * num(c.credit), 0);
   return totalCredits > 0 ? (totalPoints / totalCredits).toFixed(2) : null;
 }
 
-// For CGPA a repeated course counts once: the latest graded attempt replaces earlier ones (e.g. U then B).
-// Expects semesters in chronological order. All attempts are still shown in their semesters.
-function latestAttempts(semesters) {
+const earned = (courses) => courses.filter(c => PASSED.has(c.grade)).reduce((s, c) => s + num(c.credit), 0);
+
+// A repeated course counts once: the latest attempt that passes `keep` replaces earlier ones (e.g. U then B).
+// Expects terms in chronological order. Every attempt is still listed in its own term.
+function latestAttempts(terms, keep) {
   const byCourse = new Map();
-  for (const [, courses] of semesters)
-    for (const c of courses)
-      if (GRADE_POINTS[c.grade] !== undefined) byCourse.set(c.courseNo, c);
+  for (const [, courses] of terms) for (const c of courses) if (keep(c)) byCourse.set(c.courseNo, c);
   return [...byCourse.values()];
 }
+const forCG = (terms) => latestAttempts(terms, c => GRADE_POINTS[c.grade] !== undefined);
 
 const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+const isSummer = (sem) => /^\d+\s*S$/i.test(sem.trim());
 
-// Sort key for whatever format Workflow uses: "3" -> 3, "JUL-NOV 2025" -> 2025*12+6, else null
+// Chronological sort key. "3" -> 3, "1S" (summer after sem 2) -> 2.5, "JUL-NOV 2025" -> by date, else null
 function semKey(sem) {
-  if (/^\d+$/.test(sem)) return Number(sem);
-  const year = sem.match(/\b(19|20)\d{2}\b/);
+  const s = sem.trim().toUpperCase();
+  let m = s.match(/^(\d+)$/);
+  if (m) return Number(m[1]);
+  m = s.match(/^(\d+)\s*S$/);
+  if (m) return 2 * Number(m[1]) + 0.5;
+  const year = s.match(/\b(19|20)\d{2}\b/);
   if (!year) return null;
-  const up = sem.toUpperCase();
-  const idx = MONTHS.map(m => up.indexOf(m)).filter(i => i >= 0);
-  const month = idx.length ? MONTHS.findIndex(m => up.indexOf(m) === Math.min(...idx)) : 0;
-  return Number(year[0]) * 12 + month;
+  const idx = MONTHS.map(mo => s.indexOf(mo)).filter(i => i >= 0);
+  const month = idx.length ? MONTHS.findIndex(mo => s.indexOf(mo) === Math.min(...idx)) : 0;
+  return 1e4 + Number(year[0]) * 12 + month;
 }
 
-function groupBySemester(grades) {
+function semLabel(sem) {
+  const s = sem.trim();
+  if (/^\d+$/.test(s)) return `sem ${s}`;
+  const m = s.match(/^(\d+)\s*S$/i);
+  if (m) return `summer ${m[1]}`;
+  return s.toLowerCase();
+}
+
+// oldest first
+function groupByTerm(grades) {
   const map = {};
   grades.forEach(g => {
     const sem = g.semester || "?";
-    if (!map[sem]) map[sem] = [];
-    map[sem].push(g);
+    (map[sem] ||= []).push(g);
   });
   return Object.entries(map).sort(([a], [b]) => {
     const ka = semKey(a), kb = semKey(b);
@@ -62,33 +72,62 @@ function groupBySemester(grades) {
   });
 }
 
-const semLabel = (sem) => (/^\d+$/.test(sem) ? `Semester ${sem}` : sem);
+// "86 credits, 4 sems and a summer"
+function summary(credits, terms) {
+  const summers = terms.filter(([sem]) => isSummer(sem)).length;
+  const sems = terms.length - summers;
+  let out = `${credits} credit${credits === 1 ? "" : "s"}`;
+  if (sems) out += `, ${sems} sem${sems === 1 ? "" : "s"}`;
+  if (summers) out += `${sems ? " and" : ","} ${summers === 1 ? "a summer" : `${summers} summers`}`;
+  return out;
+}
 
-const GRADE_STYLE = {
-  S: { bg: "#e8f5e9", color: "#2e7d32" },
-  A: { bg: "#e3f2fd", color: "#1565c0" },
-  B: { bg: "#e8f5e9", color: "#388e3c" },
-  C: { bg: "#fff3e0", color: "#e65100" },
-  D: { bg: "#fce4ec", color: "#c62828" },
-  E: { bg: "#fce4ec", color: "#b71c1c" },
-  U: { bg: "#f3e5f5", color: "#6a1b9a" },
-};
+// Workflow tends to send names in ALL CAPS; lowercase those, leave mixed case alone
+// (roman numerals stay uppercase: "PHYSICS II" -> "physics II")
+const tidyName = (n) =>
+  n && n === n.toUpperCase() ? n.toLowerCase().replace(/\b(i{1,3}|iv|vi{0,3}|ix|x)\b/g, (r) => r.toUpperCase()) : n;
+
+const TILE = { S: "t-s", A: "t-a", B: "t-b", C: "t-c", D: "t-c", E: "t-c", U: "t-u" };
+
+const LOADING = [
+  [0, "logging in…"],
+  [3, "fetching grades…"],
+  [8, "workflow is slow today…"],
+  [16, "still on it…"],
+];
+
+function GitHub() {
+  return (
+    <a className="gh" href={REPO} target="_blank" rel="noopener noreferrer" aria-label="Source on GitHub">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="currentColor">
+        <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
+      </svg>
+    </a>
+  );
+}
 
 export default function Home() {
   const [creds, setCreds]   = useState({ username: "", password: "" });
   const [grades, setGrades] = useState(null);
+  const [roll, setRoll]     = useState("");
   const [loading, setLoad]  = useState(false);
+  const [elapsed, setElapsed] = useState(0);
   const [error, setError]   = useState("");
-  const [mounted, setMounted] = useState(false);
+  const [hideCG, setHideCG] = useState(false);
+  const [closed, setClosed] = useState(() => new Set());
 
-  useEffect(() => setMounted(true), []);
+  useEffect(() => {
+    if (!loading) return;
+    setElapsed(0);
+    const t = setInterval(() => setElapsed(s => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [loading]);
 
   const fetchGrades = async (e) => {
     e?.preventDefault();
     if (loading) return;
     setLoad(true);
     setError("");
-    setGrades(null);
     try {
       const res  = await fetch("/api/grades", {
         method:  "POST",
@@ -97,271 +136,258 @@ export default function Home() {
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data || !Array.isArray(data.grades)) {
-        setError(data?.error || `Something went wrong (${res.status}). Try again.`);
+        setError(data?.error || `something broke (${res.status}). try again.`);
       } else {
+        setRoll(creds.username.trim().toLowerCase());
         setGrades(data.grades);
-        setCreds(p => ({ ...p, password: "" })); // don't keep the password around once it's used
+        setCreds({ username: "", password: "" }); // nothing kept once it's used
+        window.scrollTo(0, 0);
       }
     } catch {
-      setError("Network error. Try again.");
+      setError("couldn't reach the server. check your connection.");
     } finally {
       setLoad(false);
     }
   };
 
-  const logout = () => {
+  const signOut = () => {
     setGrades(null);
-    setCreds({ username: "", password: "" });
+    setRoll("");
     setError("");
+    setHideCG(false);
+    setClosed(new Set());
   };
 
-  const semesters = grades ? groupBySemester(grades) : [];
-  const overallCG = grades ? calcCG(latestAttempts(semesters)) : null;
+  const toggle = (sem) => setClosed(prev => {
+    const next = new Set(prev);
+    next.has(sem) ? next.delete(sem) : next.add(sem);
+    return next;
+  });
+
+  const terms = grades ? groupByTerm(grades) : [];
+  const cg = grades ? calcCG(forCG(terms)) : null;
+  const prevCG = terms.length > 1 ? calcCG(forCG(terms.slice(0, -1))) : null;
+  const delta = cg && prevCG ? Number(cg) - Number(prevCG) : 0;
+  const totalCredits = grades ? earned(latestAttempts(terms, c => PASSED.has(c.grade))) : 0;
+  const loadingText = [...LOADING].reverse().find(([s]) => elapsed >= s)[1];
 
   return (
     <>
       <Head>
-        <title>Workflow Grades</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>{cg ? `${cg} grades` : "grades?"}</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="theme-color" content="#000000" />
+        <meta name="color-scheme" content="dark" />
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
       </Head>
 
-      <div className={`${sans.variable} ${mono.variable}`} style={s.page}>
-        {/* Header */}
-        <div style={s.header}>
-          <div style={s.headerInner}>
-            <div style={s.brand}>
-              <div style={s.brandDot} />
-              <span style={s.brandName}>Workflow Grades</span>
-            </div>
-            {grades && (
-              <button style={s.logoutBtn} onClick={logout}>
-                Sign out
-              </button>
-            )}
-          </div>
-        </div>
-
+      <div className={`${rec.variable} wrap`}>
         {!grades ? (
-          /* ── LOGIN ── */
-          <div style={s.loginWrap}>
-            <form method="post" action="/api/grades" onSubmit={fetchGrades} style={mounted ? { ...s.loginCard, opacity: 1, transform: "translateY(0)" } : { ...s.loginCard, opacity: 0, transform: "translateY(16px)" }}>
-              <p style={s.loginEyebrow}>IITM Student Portal</p>
-              <h1 style={s.loginTitle}>View your grades</h1>
-              <p style={s.loginSub}>Sign in with your LDAP credentials. Nothing is stored.</p>
+          <main className="login">
+            <header className="bar"><span /><GitHub /></header>
 
-              <div style={s.fieldGroup}>
-                <label style={s.label} htmlFor="username">Roll number</label>
-                <input
-                  id="username"
-                  name="username"
-                  style={s.input}
-                  placeholder="e.g. ab12c345"
-                  value={creds.username}
-                  autoComplete="username"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck="false"
-                  maxLength={16}
-                  required
-                  onChange={(e) => setCreds(p => ({ ...p, username: e.target.value }))}
-                />
-              </div>
+            <h1>grades<span className="y">?</span></h1>
 
-              <div style={s.fieldGroup}>
-                <label style={s.label} htmlFor="password">Password</label>
-                <input
-                  id="password"
-                  name="password"
-                  style={s.input}
-                  type="password"
-                  placeholder="LDAP password"
-                  value={creds.password}
-                  autoComplete="current-password"
-                  maxLength={128}
-                  required
-                  onChange={(e) => setCreds(p => ({ ...p, password: e.target.value }))}
-                />
-              </div>
+            <form method="post" action="/api/grades" onSubmit={fetchGrades} aria-busy={loading}>
+              <label htmlFor="username" className="m">roll number</label>
+              <input
+                id="username"
+                name="username"
+                className="m"
+                value={creds.username}
+                autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck="false"
+                maxLength={16}
+                required
+                autoFocus
+                onChange={(e) => setCreds(p => ({ ...p, username: e.target.value }))}
+              />
 
-              <button
-                type="submit"
-                style={{ ...s.btn, opacity: loading ? 0.6 : 1 }}
-                disabled={loading}
-              >
-                {loading ? (
-                  <span style={s.btnInner}>
-                    <span style={s.spinner} /> Fetching grades…
-                  </span>
-                ) : "View Grades →"}
-              </button>
+              <label htmlFor="password" className="m">password</label>
+              <input
+                id="password"
+                name="password"
+                className="m"
+                type="password"
+                value={creds.password}
+                autoComplete="current-password"
+                maxLength={128}
+                required
+                onChange={(e) => setCreds(p => ({ ...p, password: e.target.value }))}
+              />
 
-              {error && <p style={s.errMsg} role="alert">{error}</p>}
-
-              <div style={s.securityNote}>
-                Your credentials are used only to authenticate with Workflow and the IITM proxy — they are never logged, stored, or sent anywhere else.
-              </div>
+              <button type="submit" className="go">{loading ? loadingText : "show grades"}</button>
+              {error && <p className="err" role="alert">{error}</p>}
             </form>
-          </div>
+
+            <footer>made by kushal <s>and claude</s> for friends</footer>
+          </main>
         ) : (
-          /* ── GRADES ── */
-          <div style={s.gradesWrap}>
+          <main className="grades">
+            <header className="bar">
+              <span className="m">{roll}</span>
+              <span className="bar-r">
+                <GitHub />
+                <button className="link" onClick={signOut}>sign out</button>
+              </span>
+            </header>
 
-            {grades.length === 0 && <p style={s.empty}>No courses found on Workflow.</p>}
+            {grades.length === 0 ? (
+              <p className="empty">nothing on workflow yet.</p>
+            ) : (
+              <>
+                <section className="top">
+                  {cg && (
+                    <div className="cg-row">
+                      <button
+                        className="cg"
+                        onClick={() => setHideCG(h => !h)}
+                        aria-pressed={hideCG}
+                        aria-label={hideCG ? "Show CGPA" : `CGPA ${cg}, tap to hide`}
+                        title={hideCG ? "show" : "tap to hide"}
+                      >
+                        {hideCG ? "x.xx" : cg}
+                      </button>
+                      {!hideCG && Math.abs(delta) >= 0.005 && (
+                        <span className={`delta m ${delta > 0 ? "up" : "down"}`}>
+                          {delta > 0 ? "+" : "−"}{Math.abs(delta).toFixed(2)}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <p className="sum">{summary(totalCredits, terms)}</p>
+                </section>
 
-            {/* Overall CG banner */}
-            {overallCG && (
-              <div style={s.cgBanner}>
-                <div style={s.cgBannerInner}>
-                  <div>
-                    <p style={s.cgLabel}>Cumulative Grade Point</p>
-                    <p style={s.cgSub}>{grades.length} courses across {semesters.length} semesters</p>
-                  </div>
-                  <div style={s.cgValue}>{overallCG}</div>
-                </div>
-              </div>
-            )}
-
-            {/* Semester sections */}
-            {semesters.map(([sem, courses]) => {
-              const semCG = calcCG(courses);
-              return (
-                <div key={sem} style={s.semSection}>
-                  <div style={s.semHeader}>
-                    <span style={s.semTitle}>{semLabel(sem)}</span>
-                    {semCG && <span style={s.semCG}>GPA {semCG}</span>}
-                  </div>
-
-                  {/* Mobile cards */}
-                  <div style={s.mobileCards} data-mobile="">
-                    {courses.map((g, i) => {
-                      const gs = GRADE_STYLE[g.grade] || { bg: "#f5f5f5", color: "#555" };
-                      return (
-                        <div key={i} style={s.gradeCard}>
-                          <div style={s.cardLeft}>
-                            <span style={s.cardCode}>{g.courseNo}</span>
-                            <span style={s.cardName}>{g.courseName}</span>
-                            <span style={s.cardMeta}>{g.type} · {g.credit} cr · {g.attendance}</span>
-                          </div>
-                          <div style={{ ...s.gradePill, background: gs.bg, color: gs.color }}>
-                            {g.grade || "—"}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Desktop table */}
-                  <div style={s.tableWrap} data-desktop="">
-                    <table style={s.table}>
-                      <thead>
-                        <tr>
-                          {["Course No", "Course Name", "Category", "Type", "Credits", "Grade", "Attendance"].map(c => (
-                            <th key={c} style={s.th}>{c}</th>
+                {[...terms].reverse().map(([sem, courses]) => {
+                  const gpa = calcCG(courses);
+                  const open = !closed.has(sem);
+                  return (
+                    <section key={sem} className="term">
+                      <button className="term-head" onClick={() => toggle(sem)} aria-expanded={open}>
+                        <span className="term-name">{semLabel(sem)} <span className="tog">{open ? "−" : "+"}</span></span>
+                        <span className="term-stats m">
+                          {gpa && <>gpa <span className="y">{gpa}</span>&nbsp;&nbsp;</>}{earned(courses)} cr
+                        </span>
+                      </button>
+                      {open && (
+                        <ul>
+                          {courses.map((g, i) => (
+                            <li key={`${g.courseNo}-${i}`}>
+                              <div className="c">
+                                <div className="c-name">{tidyName(g.courseName) || g.courseNo}</div>
+                                <div className="c-meta m">
+                                  <span>{g.courseNo}</span>
+                                  {g.category && <span>{g.category.toLowerCase()}</span>}
+                                  {g.credit && <span>{g.credit} cr</span>}
+                                  {g.attendance && (
+                                    <span className={g.attendance.toUpperCase() === "P" ? "r" : ""}>{g.attendance}</span>
+                                  )}
+                                </div>
+                              </div>
+                              <div className={`tile ${TILE[g.grade] || "t-x"}`} aria-label={`grade ${g.grade || "not out"}`}>
+                                {g.grade || "–"}
+                              </div>
+                            </li>
                           ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {courses.map((g, i) => {
-                          const gs = GRADE_STYLE[g.grade] || { bg: "#f5f5f5", color: "#555" };
-                          return (
-                            <tr key={i} style={{ background: i % 2 === 0 ? "#fff" : "#fafafa" }}>
-                              <td style={{ ...s.td, fontFamily: "var(--font-mono), monospace", fontSize: 12 }}>{g.courseNo}</td>
-                              <td style={s.td}>{g.courseName}</td>
-                              <td style={s.td}>{g.category}</td>
-                              <td style={s.td}>{g.type}</td>
-                              <td style={{ ...s.td, textAlign: "center" }}>{g.credit}</td>
-                              <td style={{ ...s.td, textAlign: "center" }}>
-                                <span style={{ ...s.gradePill, background: gs.bg, color: gs.color, fontSize: 12 }}>
-                                  {g.grade || "—"}
-                                </span>
-                              </td>
-                              <td style={{ ...s.td, textAlign: "center" }}>{g.attendance}</td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                        </ul>
+                      )}
+                    </section>
+                  );
+                })}
+              </>
+            )}
+          </main>
         )}
       </div>
 
       <style jsx global>{`
+        :root { --y: #ffd23f; --b: #3d7bff; --r: #ff4b3e; --line: #222; color-scheme: dark; }
         * { box-sizing: border-box; margin: 0; padding: 0; }
-        body { background: #f5f5f0; }
-        .mobile-only { display: none; }
-        .desktop-only { display: block; }
-        @media (max-width: 680px) {
-          [data-mobile]  { display: flex !important; flex-direction: column; }
-          [data-desktop] { display: none !important; }
+        html, body { background: #000; color: #fff; }
+        body { -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent; }
+        ::selection { background: var(--y); color: #000; }
+
+        .wrap {
+          font-family: var(--font-rec), ui-monospace, monospace;
+          font-variation-settings: "CASL" 1, "MONO" 0;
+          max-width: 560px; margin: 0 auto; min-height: 100svh;
+          padding: max(18px, env(safe-area-inset-top)) 20px max(28px, env(safe-area-inset-bottom));
+          display: flex; flex-direction: column;
         }
-        @media (min-width: 681px) {
-          [data-mobile]  { display: none !important; }
-          [data-desktop] { display: block !important; }
+        .m { font-variation-settings: "CASL" 0, "MONO" 1; }
+        .y { color: var(--y); }
+        .r { color: var(--r); }
+
+        button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; text-align: left; }
+        :focus-visible { outline: 2px solid var(--y); outline-offset: 3px; }
+
+        .bar { display: flex; justify-content: space-between; align-items: center; font-size: 13px; min-height: 24px; }
+        .bar-r { display: flex; align-items: center; gap: 16px; }
+        .gh { color: #fff; display: flex; }
+        .gh:hover { color: var(--y); }
+        .link { text-decoration: underline; text-underline-offset: 3px; }
+        .link:hover { color: var(--y); }
+
+        .login { display: flex; flex-direction: column; flex: 1; }
+        .login h1 { font-size: 56px; font-weight: 850; line-height: 1; letter-spacing: -0.02em; margin: clamp(64px, 18vh, 150px) 0 44px; }
+        .login form { display: flex; flex-direction: column; }
+        .login label { font-size: 12px; margin-bottom: 4px; }
+        .login input {
+          font-size: 16px; color: #fff; background: transparent; border: 0; border-radius: 0;
+          border-bottom: 2px solid #fff; padding: 6px 0; margin-bottom: 24px; width: 100%;
         }
-        input:focus { outline: none; border-color: #1a1a2e !important; box-shadow: 0 0 0 3px rgba(26,26,46,0.08); }
-        button:hover { opacity: 0.85; }
-        @keyframes spin { to { transform: rotate(360deg); } }
-        @keyframes fadeUp { from { opacity:0; transform:translateY(16px); } to { opacity:1; transform:translateY(0); } }
+        .login input:focus { outline: none; border-bottom-color: var(--b); }
+        .login input:-webkit-autofill { -webkit-box-shadow: 0 0 0 100px #000 inset; -webkit-text-fill-color: #fff; caret-color: #fff; }
+        .go { background: var(--y); color: #000; font-weight: 800; font-size: 15px; padding: 13px 14px; margin-top: 6px; }
+        .go:hover { background: #ffdd66; }
+        .go:active { transform: translateY(1px); }
+        .go:focus-visible { outline-color: #fff; }
+        .err { color: var(--r); font-size: 13px; margin-top: 14px; }
+        .login footer { margin-top: auto; padding-top: 48px; font-size: 12px; }
+        .login footer s { text-decoration-color: var(--y); text-decoration-thickness: 2px; }
+
+        .top { margin: 30px 0 8px; }
+        .cg-row { display: flex; align-items: baseline; gap: 12px; }
+        .cg { font-size: 64px; font-weight: 900; line-height: 1; color: var(--y); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+        .delta { font-size: 14px; }
+        .delta.up { color: var(--b); }
+        .delta.down { color: var(--r); }
+        .sum { font-size: 13px; margin-top: 10px; }
+        .empty { margin-top: 30vh; font-size: 15px; }
+
+        .term { margin-top: 28px; }
+        .term-head {
+          width: 100%; display: flex; justify-content: space-between; align-items: baseline;
+          border-bottom: 2px solid #fff; padding-bottom: 6px; gap: 12px;
+        }
+        .term-name { font-weight: 800; font-size: 17px; }
+        .tog { font-weight: 400; margin-left: 4px; }
+        .term-head:hover .tog { color: var(--y); }
+        .term-stats { font-size: 12px; white-space: nowrap; }
+
+        .term ul { list-style: none; }
+        .term li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+        .term li:last-child { border-bottom: 0; }
+        .c { flex: 1; min-width: 0; }
+        .c-name { font-size: 14px; line-height: 1.3; }
+        .c-meta { font-size: 11px; display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 3px; }
+
+        .tile { width: 28px; height: 28px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 14px; }
+        .t-s { background: var(--y); color: #000; }
+        .t-a { background: var(--b); color: #000; }
+        .t-b { border: 2px solid var(--b); color: var(--b); }
+        .t-c { border: 2px solid #fff; }
+        .t-u { background: var(--r); color: #000; }
+
+        @media (min-width: 700px) {
+          .wrap { padding-top: 32px; }
+          .cg { font-size: 80px; }
+          .c-name { font-size: 15px; }
+          .c-meta { font-size: 12px; }
+        }
       `}</style>
     </>
   );
 }
-
-const s = {
-  page:        { minHeight: "100vh", fontFamily: "var(--font-sans), sans-serif" },
-
-  header:      { background: "#fff", borderBottom: "1px solid #ebebeb", position: "sticky", top: 0, zIndex: 10 },
-  headerInner: { maxWidth: 900, margin: "0 auto", padding: "14px 20px", display: "flex", justifyContent: "space-between", alignItems: "center" },
-  brand:       { display: "flex", alignItems: "center", gap: 8 },
-  brandDot:    { width: 8, height: 8, borderRadius: "50%", background: "#1a1a2e" },
-  brandName:   { fontSize: 15, fontWeight: 600, color: "#1a1a2e", letterSpacing: "-0.2px" },
-  logoutBtn:   { fontSize: 13, color: "#888", background: "none", border: "1px solid #e0e0e0", borderRadius: 8, padding: "6px 12px", cursor: "pointer" },
-
-  loginWrap:   { display: "flex", justifyContent: "center", padding: "60px 20px" },
-  loginCard:   { width: "100%", maxWidth: 400, transition: "opacity 0.4s, transform 0.4s" },
-  loginEyebrow:{ fontSize: 11, fontWeight: 600, letterSpacing: "0.12em", color: "#aaa", textTransform: "uppercase", marginBottom: 10 },
-  loginTitle:  { fontSize: 28, fontWeight: 600, color: "#1a1a2e", letterSpacing: "-0.5px", marginBottom: 8 },
-  loginSub:    { fontSize: 14, color: "#888", marginBottom: 28, lineHeight: 1.5 },
-
-  fieldGroup:  { marginBottom: 14 },
-  label:       { display: "block", fontSize: 12, fontWeight: 500, color: "#555", marginBottom: 6, letterSpacing: "0.02em" },
-  input:       { display: "block", width: "100%", padding: "11px 14px", fontSize: 14, border: "1.5px solid #e8e8e8", borderRadius: 10, color: "#1a1a2e", background: "#fff", transition: "border-color 0.15s, box-shadow 0.15s" },
-
-  btn:         { width: "100%", padding: "13px 0", fontSize: 14, fontWeight: 600, background: "#1a1a2e", color: "#fff", border: "none", borderRadius: 10, cursor: "pointer", marginTop: 8, transition: "opacity 0.15s", letterSpacing: "0.01em" },
-  btnInner:    { display: "flex", alignItems: "center", justifyContent: "center", gap: 8 },
-  spinner:     { width: 14, height: 14, border: "2px solid rgba(255,255,255,0.3)", borderTopColor: "#fff", borderRadius: "50%", display: "inline-block", animation: "spin 0.7s linear infinite" },
-  errMsg:      { color: "#c62828", fontSize: 13, marginTop: 12 },
-  empty:       { color: "#888", fontSize: 14, textAlign: "center", padding: "40px 0" },
-
-  securityNote:{ marginTop: 24, padding: "14px 16px", background: "#fafafa", borderRadius: 10, fontSize: 12, color: "#999", lineHeight: 1.6, borderLeft: "3px solid #e8e8e8" },
-
-  gradesWrap:  { maxWidth: 900, margin: "0 auto", padding: "24px 20px 48px" },
-
-  cgBanner:    { background: "#1a1a2e", borderRadius: 14, padding: "20px 24px", marginBottom: 28 },
-  cgBannerInner:{ display: "flex", justifyContent: "space-between", alignItems: "center" },
-  cgLabel:     { fontSize: 13, fontWeight: 500, color: "rgba(255,255,255,0.6)", marginBottom: 3 },
-  cgSub:       { fontSize: 12, color: "rgba(255,255,255,0.35)" },
-  cgValue:     { fontSize: 42, fontWeight: 600, color: "#fff", letterSpacing: "-1px", fontFamily: "var(--font-mono), monospace" },
-
-  semSection:  { marginBottom: 28 },
-  semHeader:   { display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 },
-  semTitle:    { fontSize: 13, fontWeight: 600, color: "#555", letterSpacing: "0.05em", textTransform: "uppercase" },
-  semCG:       { fontSize: 13, fontWeight: 600, color: "#1a1a2e", background: "#fff", border: "1px solid #e8e8e8", borderRadius: 20, padding: "3px 10px" },
-
-  mobileCards: { display: "none" },
-  gradeCard:   { background: "#fff", borderRadius: 12, padding: "14px 16px", marginBottom: 8, display: "flex", justifyContent: "space-between", alignItems: "center", boxShadow: "0 1px 3px rgba(0,0,0,0.05)" },
-  cardLeft:    { display: "flex", flexDirection: "column", gap: 3, flex: 1, marginRight: 12 },
-  cardCode:    { fontSize: 11, fontWeight: 600, color: "#aaa", fontFamily: "var(--font-mono), monospace", letterSpacing: "0.05em" },
-  cardName:    { fontSize: 14, fontWeight: 500, color: "#1a1a2e" },
-  cardMeta:    { fontSize: 11, color: "#bbb" },
-  gradePill:   { fontSize: 14, fontWeight: 700, borderRadius: 8, padding: "6px 12px", minWidth: 40, textAlign: "center", flexShrink: 0 },
-
-  tableWrap:   { background: "#fff", borderRadius: 12, overflow: "hidden", boxShadow: "0 1px 3px rgba(0,0,0,0.05)" },
-  table:       { borderCollapse: "collapse", width: "100%", fontSize: 13 },
-  th:          { background: "#fafafa", color: "#888", padding: "10px 14px", textAlign: "left", fontWeight: 500, fontSize: 11, letterSpacing: "0.05em", textTransform: "uppercase", borderBottom: "1px solid #f0f0f0" },
-  td:          { padding: "11px 14px", borderBottom: "1px solid #f5f5f5", color: "#1a1a2e" },
-};

@@ -84,22 +84,22 @@ async function fetchPage(url, { agent, jar, signal, method = "GET", data }) {
         ...(method === "POST" && { "Content-Type": "application/x-www-form-urlencoded" }),
       },
     });
-    if (res.status === 407) throw new AppError(401, "Wrong roll number or password.");
+    if (res.status === 407) throw new AppError(401, "wrong roll number or password.");
     storeCookies(jar, res.headers["set-cookie"]);
 
     const loc = res.headers.location;
     if (res.status >= 300 && res.status < 400 && loc) {
       const next = new URL(loc, url);
-      if (next.protocol !== "https:" || next.hostname !== HOST) throw new AppError(502, "Workflow redirected somewhere unexpected.");
+      if (next.protocol !== "https:" || next.hostname !== HOST) throw new AppError(502, "workflow redirected somewhere weird. try again.");
       url = next.href;
       method = "GET";
       data = undefined;
       continue;
     }
-    if (res.status >= 500) throw new AppError(502, "Workflow is having issues right now. Try again later.");
+    if (res.status >= 500) throw new AppError(502, "workflow is down right now. try again later.");
     return cheerio.load(res.data || "");
   }
-  throw new AppError(502, "Workflow redirected too many times.");
+  throw new AppError(502, "workflow got stuck in a redirect loop. try again.");
 }
 
 const isLoginPage = ($) => $('input[name="txtPassword"]').length > 0;
@@ -143,14 +143,14 @@ export default async function handler(req, res) {
   // creds live only in this function call: never logged, stored, or returned
   const { username, password } = req.body || {};
   if (typeof username !== "string" || typeof password !== "string" || !password || password.length > 128) {
-    return res.status(400).json({ error: "Enter your roll number and password." });
+    return res.status(400).json({ error: "enter your roll number and password." });
   }
   const roll = username.trim().toLowerCase();
-  if (!ROLL_RE.test(roll)) return res.status(400).json({ error: "That doesn't look like a roll number." });
+  if (!ROLL_RE.test(roll)) return res.status(400).json({ error: "that doesn't look like a roll number." });
 
   if (rateLimited("ip:" + clientIp(req), 10, 10 * 60_000) || rateLimited("user:" + roll, 5, 10 * 60_000)) {
     res.setHeader("Retry-After", "600");
-    return res.status(429).json({ error: "Too many attempts. Wait 10 minutes and try again." });
+    return res.status(429).json({ error: "too many tries. give it 10 minutes." });
   }
 
   // creds go to the IITM proxy as Proxy-Authorization, over TLS
@@ -165,7 +165,7 @@ export default async function handler(req, res) {
     const field = (name) => $(`input[name="${name}"]`).val() || "";
     // captcha is just plain text in a <span> in the html (ig they didnt care too much)
     const captcha = $("#Spncaptcha").text().trim();
-    if (!captcha) throw new AppError(502, "Couldn't read the Workflow login page.");
+    if (!captcha) throw new AppError(502, "couldn't read the workflow login page.");
 
     // Step 2: log in
     const params = new URLSearchParams({
@@ -185,13 +185,13 @@ export default async function handler(req, res) {
       Login: "Login",
     });
     const $after = await fetchPage(LOGIN_URL, { ...ctx, method: "POST", data: params.toString() });
-    if (isLoginPage($after)) throw new AppError(401, "Wrong roll number or password.");
+    if (isLoginPage($after)) throw new AppError(401, "wrong roll number or password.");
 
     // Step 3: grades page
     const $g = await fetchPage(GRADES_URL, ctx);
-    if (isLoginPage($g)) throw new AppError(502, "Workflow didn't keep the session. Try again.");
+    if (isLoginPage($g)) throw new AppError(502, "workflow dropped the session. try again.");
     const table = $g("#G_ctl00xMainContentxuwgCourseDetails");
-    if (!table.length) throw new AppError(502, "Couldn't find the grades table (Workflow may have changed).");
+    if (!table.length) throw new AppError(502, "couldn't find the grades table. workflow might have changed.");
 
     // Step 4: parse
     const grades = [];
@@ -227,7 +227,7 @@ export default async function handler(req, res) {
     console.error("grades: upstream error", err?.code || err?.name || "unknown");
     const timedOut = err?.code === "ECONNABORTED" || err?.name === "TimeoutError" || err?.code === "ERR_CANCELED";
     return res.status(timedOut ? 504 : 502).json({
-      error: timedOut ? "Workflow took too long to respond. Try again." : "Couldn't reach Workflow. Try again later.",
+      error: timedOut ? "workflow took too long. try again." : "couldn't reach workflow. try again later.",
     });
   } finally {
     agent.destroy?.();
