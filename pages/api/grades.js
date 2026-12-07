@@ -1,50 +1,147 @@
 import axios from "axios";
 import * as cheerio from "cheerio";
+import { createHash } from "crypto";
 import { HttpsProxyAgent } from "https-proxy-agent";
 
+export const config = {
+  api: { bodyParser: { sizeLimit: "2kb" } },
+  maxDuration: 30,
+};
+
+const HOST = "workflow.iitm.ac.in";
+const LOGIN_URL = `https://${HOST}/student/Authenticate.aspx`;
+const GRADES_URL = `https://${HOST}/student/GradeInfo.aspx`;
+const PROXY = "remote.iitm.ac.in:8372";
+const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:120.0) Gecko/20100101 Firefox/120.0";
+const ROLL_RE = /^[a-z]{2,3}\d{2}[a-z]\d{3,4}$/;
+
+class AppError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// Best-effort, per-instance limiter (the real limit is the Vercel WAF rule, see README).
+// Holds only hashed keys + counters in memory for the window; nothing is persisted.
+const hits = new Map();
+function rateLimited(key, max, windowMs) {
+  const now = Date.now();
+  if (hits.size > 5000) for (const [k, v] of hits) if (v.reset < now) hits.delete(k);
+  const h = createHash("sha256").update(key).digest("hex");
+  const e = hits.get(h);
+  if (!e || e.reset < now) {
+    hits.set(h, { n: 1, reset: now + windowMs });
+    return false;
+  }
+  return ++e.n > max;
+}
+
+function clientIp(req) {
+  return (req.headers["x-real-ip"] || req.headers["x-forwarded-for"]?.split(",")[0] || req.socket?.remoteAddress || "?").trim();
+}
+
+function sameOrigin(req) {
+  const site = req.headers["sec-fetch-site"];
+  if (site && site !== "same-origin") return false;
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+// Cookie jar: name -> value, so a rotated session cookie replaces the old one instead of duplicating it
+function storeCookies(jar, setCookie) {
+  for (const c of setCookie || []) {
+    const pair = c.split(";")[0];
+    const i = pair.indexOf("=");
+    if (i > 0) jar.set(pair.slice(0, i).trim(), pair.slice(i + 1).trim());
+  }
+}
+const cookieHeader = (jar) => [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
+
+// One request, following redirects manually and only within workflow.iitm.ac.in over https
+async function fetchPage(url, { agent, jar, signal, method = "GET", data }) {
+  for (let hop = 0; hop <= 5; hop++) {
+    const res = await axios({
+      url,
+      method,
+      data,
+      httpsAgent: agent,
+      proxy: false,
+      signal,
+      timeout: 10000,
+      maxRedirects: 0,
+      maxContentLength: 5 * 1024 * 1024,
+      responseType: "text",
+      validateStatus: () => true,
+      headers: {
+        "User-Agent": UA,
+        ...(jar.size && { Cookie: cookieHeader(jar) }),
+        ...(method === "POST" && { "Content-Type": "application/x-www-form-urlencoded" }),
+      },
+    });
+    if (res.status === 407) throw new AppError(401, "Wrong roll number or password.");
+    storeCookies(jar, res.headers["set-cookie"]);
+
+    const loc = res.headers.location;
+    if (res.status >= 300 && res.status < 400 && loc) {
+      const next = new URL(loc, url);
+      if (next.protocol !== "https:" || next.hostname !== HOST) throw new AppError(502, "Workflow redirected somewhere unexpected.");
+      url = next.href;
+      method = "GET";
+      data = undefined;
+      continue;
+    }
+    if (res.status >= 500) throw new AppError(502, "Workflow is having issues right now. Try again later.");
+    return cheerio.load(res.data || "");
+  }
+  throw new AppError(502, "Workflow redirected too many times.");
+}
+
+const isLoginPage = ($) => $('input[name="txtPassword"]').length > 0;
+
 export default async function handler(req, res) {
-  if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
+  res.setHeader("Cache-Control", "no-store");
 
-  // creds are only used in this request, its never written to database or logs
-  const { username, password } = req.body;
-  if (!username || !password) return res.status(400).json({ error: "Missing credentials" });
+  if (req.method !== "POST") {
+    res.setHeader("Allow", "POST");
+    return res.status(405).json({ error: "Method not allowed" });
+  }
+  if (!sameOrigin(req)) return res.status(403).json({ error: "Forbidden" });
+  if (!req.headers["content-type"]?.startsWith("application/json")) return res.status(415).json({ error: "Unsupported content type" });
 
-  // creds are passed directly to this proxy (iitm proxy) to authorize (again, not stored)
-  const proxyUrl = `https://${encodeURIComponent(username)}:${encodeURIComponent(password)}@remote.iitm.ac.in:8372`;
-  const agent = new HttpsProxyAgent(proxyUrl);
+  // creds live only in this function call: never logged, stored, or returned
+  const { username, password } = req.body || {};
+  if (typeof username !== "string" || typeof password !== "string" || !password || password.length > 128) {
+    return res.status(400).json({ error: "Enter your roll number and password." });
+  }
+  const roll = username.trim().toLowerCase();
+  if (!ROLL_RE.test(roll)) return res.status(400).json({ error: "That doesn't look like a roll number." });
 
-  const baseHeaders = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:120.0) Gecko/20100101 Firefox/120.0",
-  };
-
-  const loginUrl = "https://workflow.iitm.ac.in/student/Authenticate.aspx";
-  const gradesUrl = "https://workflow.iitm.ac.in/student/GradeInfo.aspx";
-
-  function extractCookies(headers) {
-    const raw = headers["set-cookie"] || [];
-    return raw.map((c) => c.split(";")[0]).join("; ");
+  if (rateLimited("ip:" + clientIp(req), 10, 10 * 60_000) || rateLimited("user:" + roll, 5, 10 * 60_000)) {
+    res.setHeader("Retry-After", "600");
+    return res.status(429).json({ error: "Too many attempts. Wait 10 minutes and try again." });
   }
 
+  // creds go to the IITM proxy as Proxy-Authorization, over TLS
+  const agent = new HttpsProxyAgent(`https://${encodeURIComponent(roll)}:${encodeURIComponent(password)}@${PROXY}`);
+  const jar = new Map();
+  const signal = AbortSignal.timeout(25000);
+  const ctx = { agent, jar, signal };
+
   try {
-    // Step 1: GET login page
-    const loginPageRes = await axios.get(loginUrl, {
-      httpsAgent: agent,
-      headers: baseHeaders,
-      maxRedirects: 5,
-      validateStatus: () => true,
-    });
-
-    let cookies = extractCookies(loginPageRes.headers);
-    const $ = cheerio.load(loginPageRes.data);
-
+    // Step 1: login page (form state + captcha)
+    const $ = await fetchPage(LOGIN_URL, ctx);
     const field = (name) => $(`input[name="${name}"]`).val() || "";
-
     // captcha is just plain text in a <span> in the html (ig they didnt care too much)
     const captcha = $("#Spncaptcha").text().trim();
+    if (!captcha) throw new AppError(502, "Couldn't read the Workflow login page.");
 
-    if (!captcha) return res.status(500).json({ error: "Could not read captcha" });
-
-    // Step 2: POST login
+    // Step 2: log in
     const params = new URLSearchParams({
       ScriptManager1_HiddenField: field("ScriptManager1_HiddenField"),
       __EVENTTARGET: "",
@@ -52,7 +149,7 @@ export default async function handler(req, res) {
       __VIEWSTATE: field("__VIEWSTATE"),
       __VIEWSTATEGENERATOR: field("__VIEWSTATEGENERATOR"),
       __EVENTVALIDATION: field("__EVENTVALIDATION"),
-      txtUserName: username,
+      txtUserName: roll,
       PNReqE_ClientState: "",
       txtPassword: password,
       ValidatorCalloutExtender1_ClientState: "",
@@ -61,75 +158,50 @@ export default async function handler(req, res) {
       vceCaptcha_ClientState: "",
       Login: "Login",
     });
+    const $after = await fetchPage(LOGIN_URL, { ...ctx, method: "POST", data: params.toString() });
+    if (isLoginPage($after)) throw new AppError(401, "Wrong roll number or password.");
 
-    const loginRes = await axios.post(loginUrl, params.toString(), {
-      httpsAgent: agent,
-      headers: {
-        ...baseHeaders,
-        "Content-Type": "application/x-www-form-urlencoded",
-        Cookie: cookies,
-      },
-      maxRedirects: 0,
-      validateStatus: () => true,
-    });
+    // Step 3: grades page
+    const $g = await fetchPage(GRADES_URL, ctx);
+    if (isLoginPage($g)) throw new AppError(502, "Workflow didn't keep the session. Try again.");
+    const table = $g("#G_ctl00xMainContentxuwgCourseDetails");
+    if (!table.length) throw new AppError(502, "Couldn't find the grades table (Workflow may have changed).");
 
-    // Merge any new cookies from login response
-    const newCookies = extractCookies(loginRes.headers);
-    if (newCookies) cookies = cookies + "; " + newCookies;
-
-    // Follow redirect manually if needed
-    let redirectUrl = loginRes.headers["location"];
-    if (redirectUrl) {
-      if (!redirectUrl.startsWith("http")) {
-        redirectUrl = "https://workflow.iitm.ac.in/student/" + redirectUrl.replace(/^\.\//, "");
-      }
-      const redirectRes = await axios.get(redirectUrl, {
-        httpsAgent: agent,
-        headers: { ...baseHeaders, Cookie: cookies },
-        maxRedirects: 5,
-        validateStatus: () => true,
-      });
-      const redirectCookies = extractCookies(redirectRes.headers);
-      if (redirectCookies) cookies = cookies + "; " + redirectCookies;
-    }
-
-    // Step 3: GET grades page
-    const gradesRes = await axios.get(gradesUrl, {
-      httpsAgent: agent,
-      headers: { ...baseHeaders, Cookie: cookies },
-      maxRedirects: 5,
-      validateStatus: () => true,
-    });
-
-    // Step 4: Parse grades
-    const $g = cheerio.load(gradesRes.data);
+    // Step 4: parse
     const grades = [];
-    const allRows = $g("#G_ctl00xMainContentxuwgCourseDetails tbody tr");
-    const rows = $g("#G_ctl00xMainContentxuwgCourseDetails tbody tr");
-    rows.each((i, row) => {
-      const firstRow = $g(rows[1]);
-      const firstCols = firstRow.find("td");
+    table.find("tbody tr").each((_, row) => {
       const cols = $g(row).find("td");
       if (cols.length < 8) return;
-      const text = (col) => $g(col).find("nobr").text().replace(/\u00a0/g, "").trim();
-      const courseNo = text(cols[0]);
-      if (!courseNo) return; // skip empty rows
+      const text = (i) => {
+        const td = $g(cols[i]);
+        const nobr = td.find("nobr");
+        return (nobr.length ? nobr.text() : td.text()).replace(/ /g, " ").trim();
+      };
+      const courseNo = text(0);
+      if (!courseNo) return;
       grades.push({
         courseNo,
-        courseName: text(cols[1]),
-        semester:   text(cols[2]),
-        category:   text(cols[3]),
-        type:       text(cols[4]),
-        credit:     text(cols[5]),
-        grade:      text(cols[6]),
-        attendance: text(cols[7]),
+        courseName: text(1),
+        semester:   text(2),
+        category:   text(3),
+        type:       text(4),
+        credit:     text(5),
+        grade:      text(6).toUpperCase(),
+        attendance: text(7),
       });
     });
 
-    //only the parsed grade data is returned, no creds, ne sessions, nothing :)
+    // only parsed grade data goes back: no creds, no cookies, no session
     return res.status(200).json({ grades });
   } catch (err) {
-    console.error("Error:", err?.message);
-    return res.status(500).json({ error: err?.message || "Something went wrong" });
+    if (err instanceof AppError) return res.status(err.status).json({ error: err.message });
+    // log only the error kind, never the message (can contain request details)
+    console.error("grades: upstream error", err?.code || err?.name || "unknown");
+    const timedOut = err?.code === "ECONNABORTED" || err?.name === "TimeoutError" || err?.code === "ERR_CANCELED";
+    return res.status(timedOut ? 504 : 502).json({
+      error: timedOut ? "Workflow took too long to respond. Try again." : "Couldn't reach Workflow. Try again later.",
+    });
+  } finally {
+    agent.destroy?.();
   }
 }
