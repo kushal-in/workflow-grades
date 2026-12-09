@@ -7,6 +7,15 @@ const rec = localFont({ src: "../fonts/recursive.woff2", weight: "300 1000", var
 
 const REPO = "https://github.com/kushal-in/workflow-grades";
 
+// ── Which terms start open on the grades page ─────────────────────────────
+// Use the semester exactly as Workflow writes it: "1", "2", "1S" (summer), "3", ...
+//   ["3"]          only sem 3 open
+//   ["3", "1S"]    sem 3 and summer 1 open
+//   []             everything closed
+//   "all"          everything open
+//   ["latest"]     whichever term is newest (can mix: ["latest", "1S"])
+const OPEN_TERMS = ["3"];
+
 // IITM: S10 A9 B8 C7 D6 E4 U0. W, P, I etc. are not counted.
 const GRADE_POINTS = { S: 10, A: 9, B: 8, C: 7, D: 6, E: 4, U: 0 };
 const PASSED = new Set(["S", "A", "B", "C", "D", "E", "P"]);
@@ -82,6 +91,12 @@ function summary(credits, terms) {
   return out;
 }
 
+// Workflow categories like "Professional Core" / "Science Elective" -> just core or elective
+const kind = (cat) => (!cat ? "" : /elective/i.test(cat) ? "elective" : "core");
+
+const startsOpen = (sem, latest) =>
+  OPEN_TERMS === "all" || OPEN_TERMS.includes(sem.trim()) || (OPEN_TERMS.includes("latest") && sem === latest);
+
 // Workflow tends to send names in ALL CAPS; lowercase those, leave mixed case alone
 // (roman numerals stay uppercase: "PHYSICS II" -> "physics II")
 const tidyName = (n) =>
@@ -115,7 +130,7 @@ export default function Home() {
   const [elapsed, setElapsed] = useState(0);
   const [error, setError]   = useState("");
   const [hideCG, setHideCG] = useState(false);
-  const [closed, setClosed] = useState(() => new Set());
+  const [open, setOpen]     = useState(() => new Set());
 
   useEffect(() => {
     if (!loading) return;
@@ -139,8 +154,12 @@ export default function Home() {
       if (!res.ok || !data || !Array.isArray(data.grades)) {
         setError(data?.error || `something broke (${res.status}). try again.`);
       } else {
+        const t = groupByTerm(data.grades);
+        const latest = t.length ? t[t.length - 1][0] : null;
+        setOpen(new Set(t.map(([sem]) => sem).filter(sem => startsOpen(sem, latest))));
         setRoll(creds.username.trim().toLowerCase());
         setGrades(data.grades);
+        document.activeElement?.blur?.(); // drop the phone keyboard so the result is visible
         setCreds({ username: "", password: "" }); // nothing kept once it's used
         window.scrollTo(0, 0);
       }
@@ -156,10 +175,10 @@ export default function Home() {
     setRoll("");
     setError("");
     setHideCG(false);
-    setClosed(new Set());
+    setOpen(new Set());
   };
 
-  const toggle = (sem) => setClosed(prev => {
+  const toggle = (sem) => setOpen(prev => {
     const next = new Set(prev);
     next.has(sem) ? next.delete(sem) : next.add(sem);
     return next;
@@ -167,7 +186,10 @@ export default function Home() {
 
   const terms = grades ? groupByTerm(grades) : [];
   const cg = grades ? calcCG(forCG(terms)) : null;
-  const prevCG = terms.length > 1 ? calcCG(forCG(terms.slice(0, -1))) : null;
+  // change since before the newest term that has any grades (ignores a term whose grades aren't out yet)
+  let lastGraded = -1;
+  terms.forEach(([, cs], i) => { if (cs.some(c => GRADE_POINTS[c.grade] !== undefined)) lastGraded = i; });
+  const prevCG = lastGraded > 0 ? calcCG(forCG(terms.slice(0, lastGraded))) : null;
   const delta = cg && prevCG ? Number(cg) - Number(prevCG) : 0;
   const totalCredits = grades ? earned(latestAttempts(terms, c => PASSED.has(c.grade))) : 0;
   const loadingText = [...LOADING].reverse().find(([s]) => elapsed >= s)[1];
@@ -188,6 +210,17 @@ export default function Home() {
             <header className="bar"><span /><GitHub /></header>
 
             <h1>grades<span className="y">?</span></h1>
+            <p className="intro">
+              made this for myself to check grades on my phone. you're welcome to use it. and no im not stealing your data, check the{' '}
+              <a
+                href="https://github.com/kushal-in/workflow-grades#readme"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                readme
+              </a>{' '}
+              (read between the lines) to see how it works
+            </p>
 
             <form method="post" action="/api/grades" onSubmit={fetchGrades} aria-busy={loading}>
               <label htmlFor="username" className="m">roll number</label>
@@ -253,7 +286,7 @@ export default function Home() {
                       </button>
                       {!hideCG && Math.abs(delta) >= 0.005 && (
                         <span className={`delta m ${delta > 0 ? "up" : "down"}`}>
-                          {delta > 0 ? "+" : "−"}{Math.abs(delta).toFixed(2)}
+                          {delta > 0 ? "↑" : "↓"} {Math.abs(delta).toFixed(2)}
                         </span>
                       )}
                     </div>
@@ -263,16 +296,16 @@ export default function Home() {
 
                 {[...terms].reverse().map(([sem, courses]) => {
                   const gpa = calcCG(courses);
-                  const open = !closed.has(sem);
+                  const isOpen = open.has(sem);
                   return (
                     <section key={sem} className="term">
-                      <button className="term-head" onClick={() => toggle(sem)} aria-expanded={open}>
-                        <span className="term-name">{semLabel(sem)} <span className="tog">{open ? "−" : "+"}</span></span>
+                      <button className="term-head" onClick={() => toggle(sem)} aria-expanded={isOpen}>
+                        <span className="term-name">{semLabel(sem)} <span className="tog">{isOpen ? "−" : "+"}</span></span>
                         <span className="term-stats m">
-                          {gpa && <>gpa <span className="y">{gpa}</span>&nbsp;&nbsp;</>}{earned(courses)} cr
+                          {gpa && <>gpa <span className="y">{hideCG ? "x.xx" : gpa}</span>&nbsp;&nbsp;</>}{earned(courses)} cr
                         </span>
                       </button>
-                      {open && (
+                      {isOpen && (
                         <ul>
                           {courses.map((g, i) => (
                             <li key={`${g.courseNo}-${i}`}>
@@ -280,7 +313,7 @@ export default function Home() {
                                 <div className="c-name">{tidyName(g.courseName) || g.courseNo}</div>
                                 <div className="c-meta m">
                                   <span>{g.courseNo}</span>
-                                  {g.category && <span>{g.category.toLowerCase()}</span>}
+                                  {kind(g.category) && <span>{kind(g.category)}</span>}
                                   {g.credit && <span>{g.credit} cr</span>}
                                   {g.attendance && (
                                     <span className={g.attendance.toUpperCase() === "P" ? "r" : ""}>{g.attendance}</span>
@@ -328,12 +361,11 @@ export default function Home() {
         .bar { display: flex; justify-content: space-between; align-items: center; font-size: 13px; min-height: 24px; }
         .bar-r { display: flex; align-items: center; gap: 16px; }
         .gh { color: var(--fg); display: flex; }
-        .gh:hover { color: var(--y); }
         .link { text-decoration: underline; text-underline-offset: 3px; }
-        .link:hover { color: var(--y); }
 
         .login { display: flex; flex-direction: column; flex: 1; }
-        .login h1 { font-size: 56px; font-weight: 850; line-height: 1; letter-spacing: -0.02em; margin: clamp(64px, 18vh, 150px) 0 44px; }
+        .login h1 { font-size: 56px; font-weight: 850; line-height: 1; letter-spacing: -0.02em; margin: clamp(64px, 18vh, 150px) 0 16px; }
+        .intro { font-size: 14px; line-height: 1.55; max-width: 34ch; margin-bottom: 40px; }
         .login form { display: flex; flex-direction: column; }
         .login label { font-size: 12px; margin-bottom: 4px; }
         .login input {
@@ -343,7 +375,6 @@ export default function Home() {
         .login input:focus { outline: none; border-bottom-color: var(--b); }
         .login input:-webkit-autofill { -webkit-box-shadow: 0 0 0 100px #000 inset; -webkit-text-fill-color: var(--fg); caret-color: var(--fg); }
         .go { background: var(--y); color: #000; font-weight: 800; font-size: 15px; padding: 14px 16px; margin-top: 6px; border-radius: 14px; }
-        .go:hover { background: #ffdd66; }
         .go:active { transform: translateY(1px); }
         .go:focus-visible { outline-color: var(--fg); }
         .err { color: var(--r); font-size: 13px; margin-top: 14px; }
@@ -364,7 +395,6 @@ export default function Home() {
         .term-head { width: 100%; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding-bottom: 10px; }
         .term-name { font-weight: 850; font-size: 20px; }
         .tog { font-weight: 400; margin-left: 6px; }
-        .term-head:hover .tog { color: var(--y); }
         .term-stats { font-size: 13px; white-space: nowrap; }
         .term-head[aria-expanded="false"] { padding-bottom: 10px; }
 
@@ -383,6 +413,14 @@ export default function Home() {
         .g-d { background: #2f1e0e; color: #ffa257; }
         .g-e { background: #31160f; color: #ff7f5c; }
         .g-u { background: #3a0f12; color: #ff5263; }
+
+        /* hover styles only where a real mouse exists; on phones a tap would leave them stuck on */
+        @media (hover: hover) {
+          .gh:hover, .link:hover, .term-head:hover .tog { color: var(--y); }
+          .go:hover { background: #ffdd66; }
+        }
+        .term-head:focus:not(:focus-visible), .cg:focus:not(:focus-visible) { outline: none; }
+        .term-head, .cg { user-select: none; -webkit-user-select: none; touch-action: manipulation; }
 
         @media (min-width: 700px) {
           .wrap { padding-top: 32px; }
