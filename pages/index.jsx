@@ -7,13 +7,13 @@ const rec = localFont({ src: "../fonts/recursive.woff2", weight: "300 1000", var
 
 const REPO = "https://github.com/kushal-in/workflow-grades";
 
-// ── Which terms start open on the grades page ─────────────────────────────
-// Use the semester exactly as Workflow writes it: "1", "2", "1S" (summer), "3", ...
+// ── Which sems start open on the grades page ──────────────────────────────
+// Sem numbers as strings ("3" and "03" both mean sem 3), "1S" for summer 1.
 //   ["3"]          only sem 3 open
 //   ["3", "1S"]    sem 3 and summer 1 open
 //   []             everything closed
 //   "all"          everything open
-//   ["latest"]     whichever term is newest (can mix: ["latest", "1S"])
+//   ["latest"]     whichever block is newest (can mix: ["latest", "1S"])
 const OPEN_TERMS = ["3"];
 
 // IITM: S10 A9 B8 C7 D6 E4 U0. W, P, I etc. are not counted.
@@ -41,49 +41,52 @@ function latestAttempts(terms, keep) {
 const forCG = (terms) => latestAttempts(terms, c => GRADE_POINTS[c.grade] !== undefined);
 
 const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-const isSummer = (sem) => /^\d+\s*S$/i.test(sem.trim());
 
-// Chronological sort key. "3" -> 3, "1S" (summer after sem 2) -> 2.5, "JUL-NOV 2025" -> by date, else null
-function semKey(sem) {
-  const s = sem.trim().toUpperCase();
-  let m = s.match(/^(\d+)$/);
-  if (m) return Number(m[1]);
-  m = s.match(/^(\d+)\s*S$/);
-  if (m) return 2 * Number(m[1]) + 0.5;
+// Workflow semesters: "01", "02", "03" ... and summers like "1S" / "01S".
+// Returns { sem, order }: sem = block key ("3", "1S"), order = sort position (summer 1 sits between sem 2 and 3)
+function parseSem(raw) {
+  const s = (raw || "").trim().toUpperCase();
+  let m = s.match(/^0*(\d+)$/);
+  if (m) return { sem: String(Number(m[1])), order: Number(m[1]) };
+  m = s.match(/^0*(\d+)\s*S$/);
+  if (m) return { sem: `${Number(m[1])}S`, order: 2 * Number(m[1]) + 0.5 };
+  // anything else (e.g. "JUL-NOV 2025"): its own block, sorted by date if it has one
   const year = s.match(/\b(19|20)\d{2}\b/);
-  if (!year) return null;
+  if (!year) return { sem: s || "?", order: null };
   const idx = MONTHS.map(mo => s.indexOf(mo)).filter(i => i >= 0);
   const month = idx.length ? MONTHS.findIndex(mo => s.indexOf(mo) === Math.min(...idx)) : 0;
-  return 1e4 + Number(year[0]) * 12 + month;
+  return { sem: s, order: 1e4 + Number(year[0]) * 12 + month };
 }
 
 function semLabel(sem) {
-  const s = sem.trim();
-  if (/^\d+$/.test(s)) return `sem ${s}`;
-  const m = s.match(/^(\d+)\s*S$/i);
-  if (m) return `summer ${m[1]}`;
-  return s.toLowerCase();
+  if (/^\d+$/.test(sem)) return `sem ${sem}`;
+  const m = sem.match(/^(\d+)S$/);
+  return m ? `summer ${m[1]}` : sem.toLowerCase();
 }
 
-// oldest first
+// [[sem, courses], ...] oldest first
 function groupByTerm(grades) {
-  const map = {};
+  const map = new Map();
   grades.forEach(g => {
-    const sem = g.semester || "?";
-    (map[sem] ||= []).push(g);
+    const p = parseSem(g.semester);
+    if (!map.has(p.sem)) map.set(p.sem, { order: p.order, rows: [] });
+    const t = map.get(p.sem);
+    if (p.order !== null && (t.order === null || p.order < t.order)) t.order = p.order;
+    t.rows.push({ g, order: p.order ?? 0 });
   });
-  return Object.entries(map).sort(([a], [b]) => {
-    const ka = semKey(a), kb = semKey(b);
-    if (ka !== null && kb !== null) return ka - kb;
-    if (ka !== null) return -1;
-    if (kb !== null) return 1;
-    return a.localeCompare(b);
-  });
+  return [...map.entries()]
+    .sort(([a, ta], [b, tb]) => {
+      if (ta.order !== null && tb.order !== null) return ta.order - tb.order;
+      if (ta.order !== null) return -1;
+      if (tb.order !== null) return 1;
+      return a.localeCompare(b);
+    })
+    .map(([sem, t]) => [sem, t.rows.sort((x, y) => x.order - y.order).map(r => r.g)]);
 }
 
 // "86 credits, 4 sems and a summer"
 function summary(credits, terms) {
-  const summers = terms.filter(([sem]) => isSummer(sem)).length;
+  const summers = terms.filter(([sem]) => /S$/.test(sem)).length;
   const sems = terms.length - summers;
   let out = `${credits} credit${credits === 1 ? "" : "s"}`;
   if (sems) out += `, ${sems} sem${sems === 1 ? "" : "s"}`;
@@ -91,11 +94,10 @@ function summary(credits, terms) {
   return out;
 }
 
-// Workflow categories like "Professional Core" / "Science Elective" -> just core or elective
-const kind = (cat) => (!cat ? "" : /elective/i.test(cat) ? "elective" : "core");
-
 const startsOpen = (sem, latest) =>
-  OPEN_TERMS === "all" || OPEN_TERMS.includes(sem.trim()) || (OPEN_TERMS.includes("latest") && sem === latest);
+  OPEN_TERMS === "all" ||
+  OPEN_TERMS.some(x => parseSem(String(x)).sem === sem) ||
+  (OPEN_TERMS.includes("latest") && sem === latest);
 
 // Workflow tends to send names in ALL CAPS; lowercase those, leave mixed case alone
 // (roman numerals stay uppercase: "PHYSICS II" -> "physics II")
@@ -210,17 +212,6 @@ export default function Home() {
             <header className="bar"><span /><GitHub /></header>
 
             <h1>grades<span className="y">?</span></h1>
-            <p className="intro">
-              made this for myself to check grades on my phone. you're welcome to use it. and no im not stealing your data, check the{' '}
-              <a
-                href="https://github.com/kushal-in/workflow-grades#readme"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                readme
-              </a>{' '}
-              (read between the lines) to see how it works
-            </p>
 
             <form method="post" action="/api/grades" onSubmit={fetchGrades} aria-busy={loading}>
               <label htmlFor="username" className="m">roll number</label>
@@ -256,7 +247,20 @@ export default function Home() {
               {error && <p className="err" role="alert">{error}</p>}
             </form>
 
-            <footer>made by kushal <s>and claude</s> for friends</footer>
+            <footer>
+              <p className="intro">
+                made this for myself to check grades on my phone. you're welcome to use it. and no im not stealing your data, check the{' '}
+                <a
+                  href="https://github.com/kushal-in/workflow-grades#readme"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  readme
+                </a>{' '}
+                to see how it works
+              </p>
+              made by kushal <s>and claude</s> for friends
+            </footer>
           </main>
         ) : (
           <main className="grades">
@@ -313,7 +317,7 @@ export default function Home() {
                                 <div className="c-name">{tidyName(g.courseName) || g.courseNo}</div>
                                 <div className="c-meta m">
                                   <span>{g.courseNo}</span>
-                                  {kind(g.category) && <span>{kind(g.category)}</span>}
+                                  {g.type && <span>{g.type.toLowerCase()}</span>}
                                   {g.credit && <span>{g.credit} cr</span>}
                                   {g.attendance && (
                                     <span className={g.attendance.toUpperCase() === "P" ? "r" : ""}>{g.attendance}</span>
@@ -364,8 +368,7 @@ export default function Home() {
         .link { text-decoration: underline; text-underline-offset: 3px; }
 
         .login { display: flex; flex-direction: column; flex: 1; }
-        .login h1 { font-size: 56px; font-weight: 850; line-height: 1; letter-spacing: -0.02em; margin: clamp(64px, 18vh, 150px) 0 16px; }
-        .intro { font-size: 14px; line-height: 1.55; max-width: 34ch; margin-bottom: 40px; }
+        .login h1 { font-size: 56px; font-weight: 850; line-height: 1; letter-spacing: -0.02em; margin: clamp(64px, 18vh, 150px) 0 44px; }
         .login form { display: flex; flex-direction: column; }
         .login label { font-size: 12px; margin-bottom: 4px; }
         .login input {
@@ -379,6 +382,7 @@ export default function Home() {
         .go:focus-visible { outline-color: var(--fg); }
         .err { color: var(--r); font-size: 13px; margin-top: 14px; }
         .login footer { margin-top: auto; padding-top: 48px; font-size: 13px; }
+        .fine { font-size: 12px; line-height: 1.55; margin-bottom: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
         .login footer s { text-decoration-color: var(--y); text-decoration-thickness: 2px; }
 
         .top { margin: 30px 0 6px; }
