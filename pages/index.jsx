@@ -249,7 +249,7 @@ export default function Home() {
 
             <footer>
               <p className="fine">
-                made this for myself to check grades on my phone. you're welcome to use it. and no im not stealing your data, check the{' '}
+                built this for myself to check grades on my phone. you're welcome to use it. and no im not stealing your data, check the{' '}
                 <a
                   href="https://github.com/kushal-in/workflow-grades#readme"
                   target="_blank"
@@ -257,9 +257,9 @@ export default function Home() {
                 >
                   readme
                 </a>{' '}
-                to see how it works
+                (read between the lines) to see how it works
               </p>
-              made by kushal <s>and claude</s> for friends
+              made by kushal <s>and claude</s>
             </footer>
           </main>
         ) : (
