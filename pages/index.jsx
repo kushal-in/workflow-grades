@@ -248,7 +248,7 @@ export default function Home() {
             </form>
 
             <footer>
-              <p className="intro">
+              <p className="fine">
                 made this for myself to check grades on my phone. you're welcome to use it. and no im not stealing your data, check the{' '}
                 <a
                   href="https://github.com/kushal-in/workflow-grades#readme"
@@ -383,6 +383,7 @@ export default function Home() {
         .err { color: var(--r); font-size: 13px; margin-top: 14px; }
         .login footer { margin-top: auto; padding-top: 48px; font-size: 13px; }
         .fine { font-size: 12px; line-height: 1.55; margin-bottom: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+        .fine a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
         .login footer s { text-decoration-color: var(--y); text-decoration-thickness: 2px; }
 
         .top { margin: 30px 0 6px; }
